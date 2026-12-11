@@ -175,3 +175,121 @@ test('map: packets from a banned client are ignored and not broadcast', () => {
 	assert.ok(banned.sent().some((m) => m[0] === 'mdata'),
 		'banned client must still receive packets from other players');
 });
+
+test('ban routes: enforce roles, ban by accountId or username, and unban', async () => {
+	const express = require('express');
+	const http = require('http');
+	const {
+		createRegisteredAccount,
+		createAccountWithRole,
+		createSession,
+		deleteSessionsForAccount
+	} = require('../server/database');
+	const createBanRouter = require('../server/ban-routes');
+
+	const suffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+	const regular = createRegisteredAccount(`reg_${suffix}`, 'password123');
+	const mod = createAccountWithRole(`mod_${suffix}`, 'password123', 1);
+	const admin = createAccountWithRole(`adm_${suffix}`, 'password123', 2);
+
+	const regSession = createSession(regular.accountId);
+	const modSession = createSession(mod.accountId);
+	const adminSession = createSession(admin.accountId);
+
+	let bannedAccountId = null;
+	const fakeMainServer = {
+		findClientByConnectionId: () => null,
+		findClientByUsername: () => null,
+		setAccountBanned: (id, flag) => { if (flag) bannedAccountId = String(id); },
+		setIpBanned: () => {}
+	};
+
+	const app = express();
+	app.use(express.json());
+	app.use('/api', createBanRouter(fakeMainServer));
+
+	const server = http.createServer(app);
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address();
+	const baseUrl = `http://127.0.0.1:${port}`;
+
+	const callApi = async (path, method, token, body) => {
+		const res = await fetch(`${baseUrl}${path}`, {
+			method,
+			headers: {
+				'Content-Type': 'application/json',
+				...(token ? { Authorization: `Bearer ${token}` } : {})
+			},
+			body: body ? JSON.stringify(body) : undefined
+		});
+		return { status: res.status, data: await res.json() };
+	};
+
+	try {
+		// Unauthenticated -> 401
+		const unauth = await callApi('/api/bans', 'GET');
+		assert.equal(unauth.status, 401);
+
+		// Regular user -> 403
+		const regBan = await callApi('/api/bans/account', 'POST', regSession.token, {
+			accountId: regular.accountId
+		});
+		assert.equal(regBan.status, 403);
+
+		// Moderator cannot ban admin -> 403
+		const modBanAdmin = await callApi('/api/bans/account', 'POST', modSession.token, {
+			accountId: admin.accountId,
+			reason: 'test'
+		});
+		assert.equal(modBanAdmin.status, 403);
+
+		// Moderator can ban regular user by username -> 200
+		const modBanUser = await callApi('/api/bans/account', 'POST', modSession.token, {
+			username: regular.username,
+			reason: 'griefing'
+		});
+		assert.equal(modBanUser.status, 200);
+		assert.equal(modBanUser.data.success, true);
+		assert.equal(bannedAccountId, String(regular.accountId));
+
+		// List bans includes the banned user
+		const listRes = await callApi('/api/bans', 'GET', modSession.token);
+		assert.equal(listRes.status, 200);
+		assert.ok(listRes.data.accounts.some((a) => a.accountId === String(regular.accountId)));
+
+		// Admin can ban moderator -> 200
+		const adminBanMod = await callApi('/api/bans/account', 'POST', adminSession.token, {
+			accountId: mod.accountId,
+			reason: 'abuse'
+		});
+		assert.equal(adminBanMod.status, 200);
+
+		// Unban both
+		const unbanReg = await callApi('/api/bans/unban', 'POST', adminSession.token, {
+			accountId: regular.accountId
+		});
+		assert.equal(unbanReg.status, 200);
+		assert.equal(unbanReg.data.success, true);
+
+		const unbanMod = await callApi('/api/bans/unban', 'POST', adminSession.token, {
+			accountId: mod.accountId
+		});
+		assert.equal(unbanMod.status, 200);
+		assert.equal(unbanMod.data.success, true);
+	} finally {
+		server.close();
+		deleteSessionsForAccount(regular.accountId);
+		deleteSessionsForAccount(mod.accountId);
+		deleteSessionsForAccount(admin.accountId);
+		db.prepare('DELETE FROM banned_users WHERE account_id IN (?, ?, ?)').run(
+			String(regular.accountId),
+			String(mod.accountId),
+			String(admin.accountId)
+		);
+		db.prepare('DELETE FROM accounts WHERE id IN (?, ?, ?)').run(
+			String(regular.accountId),
+			String(mod.accountId),
+			String(admin.accountId)
+		);
+	}
+});

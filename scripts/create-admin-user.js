@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
-const dbPath = path.resolve(__dirname, '../data/auth.db');
+const dbPath = path.resolve(__dirname, '../../data/auth.db');
 const dataDir = path.dirname(dbPath);
 
 if (!fs.existsSync(dataDir)) {

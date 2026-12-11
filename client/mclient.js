@@ -104,6 +104,14 @@ class MClient {
 
 	get isBanned() { return this.#banned; }
 
+	setBanned(banned) {
+		const next = Boolean(banned);
+		if (next && !this.#banned && this.#map) {
+			this.#map.disconnectClient(this);
+		}
+		this.#banned = next;
+	}
+
 	// Room the receiver is in, written at the end of connect/inmap/disconnect
 	// packets and data packets. The packets can reach a client after it already
 	// moved to another room: the client compares this with its current room and

@@ -12,6 +12,7 @@ const GameServer = require('./gameserver');
 const conf = require('../conf/conf');
 const authRoutes = require('./auth-routes');
 const createFriendsRouter = require('./friends-routes');
+const createBanRouter = require('./ban-routes');
 const { validateSession } = require('./database');
 const { saveCapture, getCaptures, deleteCapture } = require('./database');
 const { optionalAuth } = require('./auth-routes');
@@ -125,6 +126,50 @@ class MainServer {
 		return ids;
 	}
 
+	findClientByConnectionId(connectionId) {
+		for (const name in this.gameservers) {
+			const client = this.gameservers[name].clients[connectionId];
+			if (client) return client;
+		}
+		return null;
+	}
+
+	findClientByUsername(username, gameName = null) {
+		const servers = gameName && this.gameservers[gameName]
+			? [this.gameservers[gameName]]
+			: Object.values(this.gameservers);
+		for (const gs of servers) {
+			for (const cid in gs.clients) {
+				const client = gs.clients[cid];
+				if (client.username === username) return client;
+			}
+		}
+		return null;
+	}
+
+	setAccountBanned(accountId, banned) {
+		const id = String(accountId);
+		for (const name in this.gameservers) {
+			const clients = this.gameservers[name].clients;
+			for (const cid in clients) {
+				if (clients[cid].accountId && String(clients[cid].accountId) === id) {
+					clients[cid].setBanned(banned);
+				}
+			}
+		}
+	}
+
+	setIpBanned(ip, banned) {
+		for (const name in this.gameservers) {
+			const clients = this.gameservers[name].clients;
+			for (const cid in clients) {
+				if (clients[cid].ip === ip) {
+					clients[cid].setBanned(banned);
+				}
+			}
+		}
+	}
+
 	#buildExpressApp(hostArgs) {
 		const app = express();
 		// Behind a reverse proxy, the limits on uploads need the address of the player and not of the
@@ -136,6 +181,7 @@ class MainServer {
 		app.use(express.json());
 		app.use('/api', authRoutes);
 		app.use('/api', createFriendsRouter(this));
+		app.use('/api', createBanRouter(this));
 
 		app.get('/api/players', (req, res) => {
 			const game = req.query.game;
