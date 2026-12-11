@@ -356,6 +356,21 @@ class MainServer {
 			});
 		});
 
+		app.get('/api/customcharsets', (req, res) => {
+			try {
+				const charsets = getCustomCharsets(
+					path.join(this.#frontendPath, 'CustomCharSets')
+				);
+				res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+				res.set('Pragma', 'no-cache');
+				res.set('Expires', '0');
+				res.json(charsets);
+			} catch (error) {
+				LogHelper.warn(`Could not list custom charsets: ${error.message}`);
+				res.status(500).type('text/plain').send('Could not list custom charsets');
+			}
+		});
+
 		app.get('/games/:gameId/CharSet/:filename', (req, res, next) => {
 			const gameId = req.params.gameId;
 			if (!this.#isValidGame(gameId)) return next();
