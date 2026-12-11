@@ -20,6 +20,14 @@ function loadEmojis(emojisDirectory) {
             withFileTypes: true,
         });
     } catch (error) {
+        // The emojis folder is not part of the repository, so a fresh checkout does not have it.
+        // That is not a reason to refuse to start.
+        if (error.code === 'ENOENT') {
+            LogHelper.warn(
+                `Emojis directory "${emojisDirectory}" does not exist. Starting without emojis.`
+            );
+            return emojiIndex;
+        }
         LogHelper.error(
             `Failed to read emojis directory "${emojisDirectory}": ${error.message}`
         );

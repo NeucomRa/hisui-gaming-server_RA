@@ -1,5 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+// These tests create and remove accounts, so they use a database of their own and never
+// touch the real one (a failing test used to leave admin and moderator accounts behind).
+const testDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hisui-bans-test-'));
+process.env.AUTH_DB_PATH = path.join(testDbDir, 'auth.db');
+
 const MapServer = require('../server/mapserver');
 const GameServer = require('../server/gameserver');
 const {
@@ -292,4 +301,9 @@ test('ban routes: enforce roles, ban by accountId or username, and unban', async
 			String(admin.accountId)
 		);
 	}
+});
+
+test.after(() => {
+	db.close();
+	fs.rmSync(testDbDir, { recursive: true, force: true });
 });

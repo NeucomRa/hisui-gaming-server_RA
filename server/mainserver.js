@@ -387,15 +387,16 @@ class MainServer {
 				}
 			}
 
-			res.sendFile(path.join(this.#frontendPath, `CustomCharSets/${req.params.filename}`));
+			// With a root, only the part below it is checked for dot folders and "..".
+			res.sendFile(`CustomCharSets/${req.params.filename}`, { root: this.#frontendPath });
 		});
 
 		// Account info page: /account (own) and /account/<id> (public profile)
 		app.get(['/account', '/account/'], (req, res) => {
-			res.sendFile(path.join(this.#frontendPath, 'account.html'));
+			res.sendFile('account.html', { root: this.#frontendPath });
 		});
 		app.get('/account/:id', (req, res) => {
-			res.sendFile(path.join(this.#frontendPath, 'account.html'));
+			res.sendFile('account.html', { root: this.#frontendPath });
 		});
 
 		// Dedicated game page: /<game>/ or /<game>
@@ -412,7 +413,7 @@ class MainServer {
 					req.get('user-agent'),
 					req.get('sec-ch-ua-mobile')
 				);
-				return res.sendFile(path.join(this.#frontendPath, page));
+				return res.sendFile(page, { root: this.#frontendPath });
 			}
 			res.status(404).type('text/plain').send('Game not found');
 		});

@@ -4,7 +4,10 @@ const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 
-const DB_PATH = path.resolve(__dirname, '../../data/auth.db');
+// AUTH_DB_PATH lets tests (and anybody else) use a database of their own
+const DB_PATH = process.env.AUTH_DB_PATH
+    ? path.resolve(process.env.AUTH_DB_PATH)
+    : path.resolve(__dirname, '../../data/auth.db');
 const DATA_DIR = path.dirname(DB_PATH);
 
 if (!fs.existsSync(DATA_DIR)) {
@@ -154,6 +157,12 @@ function migrateLegacyIntegerIds() {
     const hasRole = info.some((column) => column.name === 'role');
 
     db.pragma('foreign_keys = OFF');
+    // Since SQLite 3.26 a rename also rewrites the foreign keys of every OTHER table that
+    // points at the renamed table, unless legacy_alter_table is on. Without this, tables that
+    // this migration does not rebuild (sprite_favorites, banned_users) end up pointing at
+    // accounts_legacy, which is dropped below, and every write to them fails with
+    // "no such table: main.accounts_legacy".
+    db.pragma('legacy_alter_table = ON');
     const transaction = db.transaction(() => {
         db.exec('ALTER TABLE accounts RENAME TO accounts_legacy');
         db.exec(`
@@ -246,8 +255,43 @@ function migrateLegacyIntegerIds() {
         db.exec('DROP TABLE friendships_legacy');
         db.exec('DROP TABLE captures_legacy');
     });
-    transaction();
-    db.pragma('foreign_keys = ON');
+    try {
+        transaction();
+    } finally {
+        db.pragma('legacy_alter_table = OFF');
+        db.pragma('foreign_keys = ON');
+    }
+}
+
+// Databases that were migrated by the earlier version of migrateLegacyIntegerIds() have
+// tables whose foreign keys point at the table accounts_legacy, which does not exist any
+// more. Rebuild those tables so that they point at accounts again (their rows are kept).
+function repairLegacyForeignKeys() {
+    const broken = db.prepare(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%accounts\\_legacy%' ESCAPE '\\'"
+    ).all();
+    if (broken.length === 0) return;
+
+    db.pragma('foreign_keys = OFF');
+    db.pragma('legacy_alter_table = ON');
+    try {
+        db.transaction(() => {
+            for (const { name, sql } of broken) {
+                const indexes = db.prepare(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL"
+                ).all(name);
+                const old = `${name}_broken`;
+                db.exec(`ALTER TABLE "${name}" RENAME TO "${old}"`);
+                db.exec(sql.replace(/accounts_legacy/g, 'accounts'));
+                db.exec(`INSERT INTO "${name}" SELECT * FROM "${old}"`);
+                db.exec(`DROP TABLE "${old}"`);
+                for (const index of indexes) db.exec(index.sql);
+            }
+        })();
+    } finally {
+        db.pragma('legacy_alter_table = OFF');
+        db.pragma('foreign_keys = ON');
+    }
 }
 
 initializeSchema();
@@ -255,6 +299,7 @@ ensureGuestNameColumn();
 ensurePlaytimeColumns();
 ensureRoleColumn();
 migrateLegacyIntegerIds();
+repairLegacyForeignKeys();
 
 function generateAccountId() {
     const buffer = crypto.randomBytes(8);
