@@ -148,149 +148,15 @@ function ensureRoleColumn() {
     }
 }
 
-function migrateLegacyIntegerIds() {
-    const info = db.prepare('PRAGMA table_info(accounts)').all();
-    const idCol = info.find((column) => column.name === 'id');
-    if (!idCol || idCol.type !== 'INTEGER') return;
-
-    const hasGuestName = info.some((column) => column.name === 'guest_name');
-    const hasRole = info.some((column) => column.name === 'role');
-
-    db.pragma('foreign_keys = OFF');
-    // Since SQLite 3.26 a rename also rewrites the foreign keys of every OTHER table that
-    // points at the renamed table, unless legacy_alter_table is on. Without this, tables that
-    // this migration does not rebuild (sprite_favorites, banned_users) end up pointing at
-    // accounts_legacy, which is dropped below, and every write to them fails with
-    // "no such table: main.accounts_legacy".
-    db.pragma('legacy_alter_table = ON');
-    const transaction = db.transaction(() => {
-        db.exec('ALTER TABLE accounts RENAME TO accounts_legacy');
-        db.exec(`
-            CREATE TABLE accounts (
-                id TEXT PRIMARY KEY,
-                account_type TEXT NOT NULL CHECK (account_type IN ('guest', 'registered')),
-                username TEXT UNIQUE,
-                password_hash TEXT,
-                guest_uuid TEXT UNIQUE,
-                ${hasGuestName ? 'guest_name TEXT,' : ''}
-                created_at INTEGER NOT NULL,
-                last_activity_at INTEGER NOT NULL,
-                expires_at INTEGER,
-                role INTEGER NOT NULL DEFAULT 0 CHECK (role IN (0, 1, 2))
-            );
-        `);
-        db.exec(`
-            INSERT INTO accounts (id, account_type, username, password_hash, guest_uuid, ${hasGuestName ? 'guest_name,' : ''} created_at, last_activity_at, expires_at${hasRole ? ', role' : ''})
-            SELECT CAST(id AS TEXT), account_type, username, password_hash, guest_uuid, ${hasGuestName ? 'guest_name,' : ''} created_at, last_activity_at, expires_at${hasRole ? ', role' : ', 0'} FROM accounts_legacy;
-        `);
-
-        db.exec('ALTER TABLE sessions RENAME TO sessions_legacy');
-        db.exec(`
-            CREATE TABLE sessions (
-                token TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-        `);
-        db.exec(`
-            INSERT INTO sessions (token, account_id, created_at, expires_at)
-            SELECT token, CAST(account_id AS TEXT), created_at, expires_at FROM sessions_legacy;
-        `);
-
-        db.exec('ALTER TABLE account_data RENAME TO account_data_legacy');
-        db.exec(`
-            CREATE TABLE account_data (
-                account_id TEXT PRIMARY KEY,
-                achievements TEXT DEFAULT '{}',
-                items TEXT DEFAULT '{}',
-                progress TEXT DEFAULT '{}',
-                custom_data TEXT DEFAULT '{}',
-                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-        `);
-        db.exec(`
-            INSERT INTO account_data (account_id, achievements, items, progress, custom_data)
-            SELECT CAST(account_id AS TEXT), achievements, items, progress, custom_data FROM account_data_legacy;
-        `);
-
-        db.exec('ALTER TABLE friendships RENAME TO friendships_legacy');
-        db.exec(`
-            CREATE TABLE friendships (
-                id INTEGER PRIMARY KEY,
-                requester_id TEXT NOT NULL,
-                addressee_id TEXT NOT NULL,
-                status TEXT NOT NULL CHECK (status IN ('pending', 'accepted')),
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                FOREIGN KEY (requester_id) REFERENCES accounts(id) ON DELETE CASCADE,
-                FOREIGN KEY (addressee_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-        `);
-        db.exec(`
-            INSERT INTO friendships (requester_id, addressee_id, status, created_at, updated_at)
-            SELECT CAST(requester_id AS TEXT), CAST(addressee_id AS TEXT), status, created_at, updated_at FROM friendships_legacy;
-        `);
-
-        db.exec('ALTER TABLE captures RENAME TO captures_legacy');
-        db.exec(`
-            CREATE TABLE captures (
-                id INTEGER PRIMARY KEY,
-                account_id TEXT NOT NULL,
-                game_id TEXT NOT NULL,
-                capture_id TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
-            );
-        `);
-        db.exec(`
-            INSERT INTO captures (account_id, game_id, capture_id, created_at)
-            SELECT CAST(account_id AS TEXT), game_id, capture_id, created_at FROM captures_legacy;
-        `);
-
-        db.exec('DROP TABLE accounts_legacy');
-        db.exec('DROP TABLE sessions_legacy');
-        db.exec('DROP TABLE account_data_legacy');
-        db.exec('DROP TABLE friendships_legacy');
-        db.exec('DROP TABLE captures_legacy');
-    });
-    try {
-        transaction();
-    } finally {
-        db.pragma('legacy_alter_table = OFF');
-        db.pragma('foreign_keys = ON');
-    }
-}
-
-// Databases that were migrated by the earlier version of migrateLegacyIntegerIds() have
-// tables whose foreign keys point at the table accounts_legacy, which does not exist any
-// more. Rebuild those tables so that they point at accounts again (their rows are kept).
-function repairLegacyForeignKeys() {
-    const broken = db.prepare(
-        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql LIKE '%accounts\\_legacy%' ESCAPE '\\'"
-    ).all();
-    if (broken.length === 0) return;
-
-    db.pragma('foreign_keys = OFF');
-    db.pragma('legacy_alter_table = ON');
-    try {
-        db.transaction(() => {
-            for (const { name, sql } of broken) {
-                const indexes = db.prepare(
-                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL"
-                ).all(name);
-                const old = `${name}_broken`;
-                db.exec(`ALTER TABLE "${name}" RENAME TO "${old}"`);
-                db.exec(sql.replace(/accounts_legacy/g, 'accounts'));
-                db.exec(`INSERT INTO "${name}" SELECT * FROM "${old}"`);
-                db.exec(`DROP TABLE "${old}"`);
-                for (const index of indexes) db.exec(index.sql);
-            }
-        })();
-    } finally {
-        db.pragma('legacy_alter_table = OFF');
-        db.pragma('foreign_keys = ON');
+// Databases from before account ids became text (integer ids) are no longer converted.
+// Refuse them with a clear message instead of failing later in some query.
+function assertCurrentAccountIds() {
+    const idColumn = db.prepare('PRAGMA table_info(accounts)').all().find((column) => column.name === 'id');
+    if (idColumn && idColumn.type !== 'TEXT') {
+        throw new Error(
+            `The database ${DB_PATH} was made by an old version of the server (integer account ids), ` +
+            'which is no longer supported. Move or delete it to start with a new one.'
+        );
     }
 }
 
@@ -298,8 +164,7 @@ initializeSchema();
 ensureGuestNameColumn();
 ensurePlaytimeColumns();
 ensureRoleColumn();
-migrateLegacyIntegerIds();
-repairLegacyForeignKeys();
+assertCurrentAccountIds();
 
 function generateAccountId() {
     const buffer = crypto.randomBytes(8);
