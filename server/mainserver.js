@@ -379,6 +379,7 @@ class MainServer {
 	}
 
 	onMessage(client, req) {
+		if(client.isBanned) return;
 		let data = req.data;
 		if(typeof data === "string") return;
 		if (!Buffer.isBuffer(data) || data.length === 0) {

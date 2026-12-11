@@ -77,6 +77,7 @@ router.post('/auth/guest', optionalAuth, (req, res) => {
             accountId: req.auth.accountId,
             username: req.auth.username,
             guestUuid: req.auth.guestUuid,
+            role: req.auth.role,
             authToken: getTokenFromRequest(req)
         });
     }
@@ -91,6 +92,7 @@ router.post('/auth/guest', optionalAuth, (req, res) => {
         accountId: account.accountId,
         guestUuid: account.guestUuid,
         username: null,
+        role: 0,
         authToken: session.token
     });
 });
@@ -115,6 +117,7 @@ router.post('/auth/guest/load', (req, res) => {
         accountId: account.id.toString(),
         username: account.username ?? account.guest_name,
         guestUuid: account.guest_uuid,
+        role: account.role,
         authToken: session.token
     });
 });
@@ -165,6 +168,7 @@ router.post('/auth/guest/recover', (req, res) => {
         accountType: 'guest',
         accountId: account.id.toString(),
         guestUuid: account.guest_uuid,
+        role: account.role,
         expiresAt: newExpiresAt,
         ttlDays: getGuestAccountTtlDays(),
         authToken: session.token
@@ -196,11 +200,14 @@ router.post('/auth/register', (req, res) => {
         const session = createSession(result.accountId);
         setAuthCookie(res, session.token);
 
+        const account = getAccountById(result.accountId);
+
         res.json({
             authenticated: true,
             accountType: 'registered',
             accountId: result.accountId,
             username: result.username,
+            role: account.role,
             authToken: session.token
         });
     } catch (error) {
@@ -229,11 +236,14 @@ router.post('/auth/login', (req, res) => {
     const session = createSession(result.accountId);
     setAuthCookie(res, session.token);
 
+    const account = getAccountById(result.accountId);
+
     res.json({
         authenticated: true,
         accountType: 'registered',
         accountId: result.accountId,
         username: result.username,
+        role: account.role,
         authToken: session.token
     });
 });
@@ -260,6 +270,7 @@ router.get('/auth/me', optionalAuth, (req, res) => {
         accountId: req.auth.accountId,
         username: req.auth.username,
         guestUuid: req.auth.guestUuid,
+        role: req.auth.role,
         authToken: token,
         ...accountData
     });
@@ -282,7 +293,6 @@ router.post('/auth/switch', requireAuth, (req, res) => {
 
     deleteSessionsForAccount(req.auth.accountId);
     const session = createSession(targetAccountId);
-    setAuthCookie(res, session.token);
 
     const accountData = getAccountData(targetAccountId);
     res.json({
@@ -291,6 +301,7 @@ router.post('/auth/switch', requireAuth, (req, res) => {
         accountId: targetAccount.id.toString(),
         username: targetAccount.username ?? targetAccount.guest_name,
         guestUuid: targetAccount.guest_uuid,
+        role: targetAccount.role,
         authToken: session.token,
         ...accountData
     });

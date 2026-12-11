@@ -3,7 +3,7 @@ const MData = require('../multplayerdata/mdata');
 const BufferBuilder = require('../bufferbuilder');
 const config = require('../conf/conf');
 const LogHelper = require('../loghelper');
-const { validateSession } = require('../server/database');
+const { validateSession, isAccountBanned, isIpBanned } = require('../server/database');
 
 const MAX_DATA_BATCH_BYTES = 1024 * 1024;
 const MAX_DATA_PAYLOAD_LENGTH = 0xffff;
@@ -31,11 +31,17 @@ class MClient {
 	#pendingMData = [];
 	#mdataFlushScheduled = false;
 	mdata;
+	#ip;
+	#banned = false;
 
 	constructor(wsConnection, request, server) {
 		this.#wsConnection = wsConnection;
 		this.#server = server;
 		this.#connectionId = lastConnectionId++;
+
+		const forwarded = request.headers['x-forwarded-for'];
+		this.#ip = (config.server.trustProxy && forwarded ? String(forwarded).split(',')[0].trim() : request.socket.remoteAddress);
+		this.#banned = isIpBanned(this.#ip);
 		
 		const url = new URL(request.url, "http://localhost");
 		const gameServerName = url.searchParams.get("game");
@@ -54,7 +60,8 @@ class MClient {
 			this.#accountType = session.accountType;
 			this.#username = session.username;
 			this.#guestUuid = session.guestUuid;
-			LogHelper.log(`Authenticated client connected: accountId=${this.#accountId}, type=${this.#accountType}, game="${gameServerName}"`);
+			this.#banned = this.#banned || isAccountBanned(this.#accountId);
+			LogHelper.log(`Authenticated client connected: accountId=${this.#accountId}, type=${this.#accountType}, game="${gameServerName}"${this.#banned ? ', banned' : ''}`);
 		} else {
 			this.#accountId = null;
 			this.#accountType = 'anonymous';
@@ -92,6 +99,10 @@ class MClient {
 	get guestUuid() { return this.#guestUuid; }
 
 	get ws() { return this.#wsConnection; }
+
+	get ip() { return this.#ip; }
+
+	get isBanned() { return this.#banned; }
 
 	// Room the receiver is in, written at the end of connect/inmap/disconnect
 	// packets and data packets. The packets can reach a client after it already

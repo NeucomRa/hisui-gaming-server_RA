@@ -26,7 +26,8 @@ function initializeSchema() {
             guest_uuid TEXT UNIQUE,
             created_at INTEGER NOT NULL,
             last_activity_at INTEGER NOT NULL,
-            expires_at INTEGER
+            expires_at INTEGER,
+            role INTEGER NOT NULL DEFAULT 0 CHECK (role IN (0, 1, 2))
         );
 
         CREATE INDEX IF NOT EXISTS idx_accounts_guest_uuid ON accounts(guest_uuid);
@@ -91,6 +92,31 @@ function initializeSchema() {
         );
 
         CREATE INDEX IF NOT EXISTS idx_sprite_favorites_account_game ON sprite_favorites(account_id, game_id);
+
+        CREATE TABLE IF NOT EXISTS banned_users (
+            id INTEGER PRIMARY KEY,
+            account_id TEXT NOT NULL UNIQUE,
+            reason TEXT,
+            banned_by TEXT,
+            banned_at INTEGER NOT NULL,
+            expires_at INTEGER,
+            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_banned_users_account_id ON banned_users(account_id);
+        CREATE INDEX IF NOT EXISTS idx_banned_users_expires_at ON banned_users(expires_at);
+
+        CREATE TABLE IF NOT EXISTS banned_ips (
+            id INTEGER PRIMARY KEY,
+            ip TEXT NOT NULL UNIQUE,
+            reason TEXT,
+            banned_by TEXT,
+            banned_at INTEGER NOT NULL,
+            expires_at INTEGER
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_banned_ips_ip ON banned_ips(ip);
+        CREATE INDEX IF NOT EXISTS idx_banned_ips_expires_at ON banned_ips(expires_at);
     `);
 }
 
@@ -112,12 +138,20 @@ function ensurePlaytimeColumns() {
     }
 }
 
+function ensureRoleColumn() {
+    const columns = db.prepare('PRAGMA table_info(accounts)').all();
+    if (!columns.some((column) => column.name === 'role')) {
+        db.exec('ALTER TABLE accounts ADD COLUMN role INTEGER NOT NULL DEFAULT 0 CHECK (role IN (0, 1, 2))');
+    }
+}
+
 function migrateLegacyIntegerIds() {
     const info = db.prepare('PRAGMA table_info(accounts)').all();
     const idCol = info.find((column) => column.name === 'id');
     if (!idCol || idCol.type !== 'INTEGER') return;
 
     const hasGuestName = info.some((column) => column.name === 'guest_name');
+    const hasRole = info.some((column) => column.name === 'role');
 
     db.pragma('foreign_keys = OFF');
     const transaction = db.transaction(() => {
@@ -132,12 +166,13 @@ function migrateLegacyIntegerIds() {
                 ${hasGuestName ? 'guest_name TEXT,' : ''}
                 created_at INTEGER NOT NULL,
                 last_activity_at INTEGER NOT NULL,
-                expires_at INTEGER
+                expires_at INTEGER,
+                role INTEGER NOT NULL DEFAULT 0 CHECK (role IN (0, 1, 2))
             );
         `);
         db.exec(`
-            INSERT INTO accounts (id, account_type, username, password_hash, guest_uuid, ${hasGuestName ? 'guest_name,' : ''} created_at, last_activity_at, expires_at)
-            SELECT CAST(id AS TEXT), account_type, username, password_hash, guest_uuid, ${hasGuestName ? 'guest_name,' : ''} created_at, last_activity_at, expires_at FROM accounts_legacy;
+            INSERT INTO accounts (id, account_type, username, password_hash, guest_uuid, ${hasGuestName ? 'guest_name,' : ''} created_at, last_activity_at, expires_at${hasRole ? ', role' : ''})
+            SELECT CAST(id AS TEXT), account_type, username, password_hash, guest_uuid, ${hasGuestName ? 'guest_name,' : ''} created_at, last_activity_at, expires_at${hasRole ? ', role' : ', 0'} FROM accounts_legacy;
         `);
 
         db.exec('ALTER TABLE sessions RENAME TO sessions_legacy');
@@ -218,6 +253,7 @@ function migrateLegacyIntegerIds() {
 initializeSchema();
 ensureGuestNameColumn();
 ensurePlaytimeColumns();
+ensureRoleColumn();
 migrateLegacyIntegerIds();
 
 function generateAccountId() {
@@ -287,8 +323,8 @@ function createGuestAccount() {
     // Guest accounts are persistent (no expiry): they behave like normal
     // accounts, they are just created automatically and only need a name.
     const stmt = db.prepare(`
-        INSERT INTO accounts (id, account_type, guest_uuid, created_at, last_activity_at, expires_at)
-        VALUES (?, 'guest', ?, ?, ?, NULL)
+        INSERT INTO accounts (id, account_type, guest_uuid, created_at, last_activity_at, expires_at, role)
+        VALUES (?, 'guest', ?, ?, ?, NULL, 0)
     `);
     stmt.run(accountId.toString(), guestUuid, timestamp, timestamp);
 
@@ -351,7 +387,7 @@ function createSession(accountId) {
 
 function validateSession(token) {
     const stmt = db.prepare(`
-        SELECT s.*, a.account_type, a.username, a.guest_name, a.guest_uuid
+        SELECT s.*, a.account_type, a.username, a.guest_name, a.guest_uuid, a.role
         FROM sessions s
         JOIN accounts a ON s.account_id = a.id
         WHERE s.token = ? AND s.expires_at > ?
@@ -363,6 +399,7 @@ function validateSession(token) {
         accountType: session.account_type,
         username: session.username ?? session.guest_name,
         guestUuid: session.guest_uuid,
+        role: session.role,
         expiresAt: session.expires_at
     };
 }
@@ -389,7 +426,7 @@ function getUsernameById(accountId) {
     }
 
     const query = `
-        SELECT a.id, a.username, a.guest_name, a.account_type, d.playtime_total
+        SELECT a.id, a.username, a.guest_name, a.account_type, a.role, d.playtime_total
         FROM accounts a
         LEFT JOIN account_data d ON d.account_id = a.id
         WHERE a.id = ?
@@ -401,6 +438,7 @@ function getUsernameById(accountId) {
         id: account.id.toString(),
         username: account.username ?? account.guest_name,
         accountType: account.account_type,
+        role: account.role,
         playtimeTotal: Number(account.playtime_total) || 0
     };
 }
@@ -451,9 +489,35 @@ function createRegisteredAccount(username, password) {
         }
 
         db.prepare(`
-            INSERT INTO accounts (id, account_type, username, password_hash, created_at, last_activity_at)
-            VALUES (?, 'registered', ?, ?, ?, ?)
+            INSERT INTO accounts (id, account_type, username, password_hash, created_at, last_activity_at, role)
+            VALUES (?, 'registered', ?, ?, ?, ?, 0)
         `).run(accountId.toString(), username, passwordHash, timestamp, timestamp);
+
+        db.prepare('INSERT INTO account_data (account_id) VALUES (?)').run(accountId.toString());
+    });
+
+    transaction();
+    return { accountId: accountId.toString(), username };
+}
+
+function createAccountWithRole(username, password, role) {
+    if (role !== 1 && role !== 2) {
+        throw new Error('Invalid role. Use 1 for moderator, 2 for admin');
+    }
+    const accountId = generateUniqueAccountId();
+    const passwordHash = hashPassword(password);
+    const timestamp = now();
+
+    const transaction = db.transaction(() => {
+        const existingUsername = db.prepare('SELECT 1 FROM accounts WHERE username = ?').get(username);
+        if (existingUsername) {
+            throw new Error('Username already taken');
+        }
+
+        db.prepare(`
+            INSERT INTO accounts (id, account_type, username, password_hash, created_at, last_activity_at, role)
+            VALUES (?, 'registered', ?, ?, ?, ?, ?)
+        `).run(accountId.toString(), username, passwordHash, timestamp, timestamp, role);
 
         db.prepare('INSERT INTO account_data (account_id) VALUES (?)').run(accountId.toString());
     });
@@ -810,6 +874,96 @@ function removeSpriteFavorite(accountId, gameId, sheet, spriteIndex) {
     return result.changes > 0;
 }
 
+function isAccountBanned(accountId) {
+    const id = accountId.toString();
+    const row = db.prepare('SELECT expires_at FROM banned_users WHERE account_id = ?').get(id);
+    if (!row) return false;
+    if (row.expires_at && row.expires_at < now()) return false;
+    return true;
+}
+
+function isIpBanned(ip) {
+    if (!ip) return false;
+    const row = db.prepare('SELECT expires_at FROM banned_ips WHERE ip = ?').get(ip);
+    if (!row) return false;
+    if (row.expires_at && row.expires_at < now()) return false;
+    return true;
+}
+
+function banAccount(accountId, reason, bannedBy, expiresAt) {
+    const id = accountId.toString();
+    if (!getAccountById(id)) {
+        throw new Error('Account not found');
+    }
+    const timestamp = now();
+    db.prepare(`
+        INSERT INTO banned_users (account_id, reason, banned_by, banned_at, expires_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(account_id) DO UPDATE SET
+            reason = excluded.reason,
+            banned_by = excluded.banned_by,
+            banned_at = excluded.banned_at,
+            expires_at = excluded.expires_at
+    `).run(id, reason ?? null, bannedBy ?? null, timestamp, expiresAt ?? null);
+    return { accountId: id, reason, bannedAt: timestamp, expiresAt };
+}
+
+function unbanAccount(accountId) {
+    const id = accountId.toString();
+    const result = db.prepare('DELETE FROM banned_users WHERE account_id = ?').run(id);
+    return result.changes > 0;
+}
+
+function banIp(ip, reason, bannedBy, expiresAt) {
+    if (!ip) throw new Error('IP required');
+    const timestamp = now();
+    db.prepare(`
+        INSERT INTO banned_ips (ip, reason, banned_by, banned_at, expires_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(ip) DO UPDATE SET
+            reason = excluded.reason,
+            banned_by = excluded.banned_by,
+            banned_at = excluded.banned_at,
+            expires_at = excluded.expires_at
+    `).run(ip, reason ?? null, bannedBy ?? null, timestamp, expiresAt ?? null);
+    return { ip, reason, bannedAt: timestamp, expiresAt };
+}
+
+function unbanIp(ip) {
+    if (!ip) return false;
+    const result = db.prepare('DELETE FROM banned_ips WHERE ip = ?').run(ip);
+    return result.changes > 0;
+}
+
+function listBannedAccounts() {
+    const rows = db.prepare(`
+        SELECT bu.account_id, a.username, a.account_type, bu.reason, bu.banned_by, bu.banned_at, bu.expires_at
+        FROM banned_users bu
+        LEFT JOIN accounts a ON a.id = bu.account_id
+        ORDER BY bu.banned_at DESC
+    `).all();
+    return rows.map((row) => ({
+        accountId: row.account_id.toString(),
+        username: row.username ?? null,
+        accountType: row.account_type ?? null,
+        reason: row.reason,
+        bannedBy: row.banned_by,
+        bannedAt: row.banned_at,
+        expiresAt: row.expires_at
+    }));
+}
+
+function listBannedIps() {
+    const rows = db.prepare('SELECT ip, reason, banned_by, banned_at, expires_at FROM banned_ips ORDER BY banned_at DESC').all();
+    return rows.map((row) => ({
+        ip: row.ip,
+        reason: row.reason,
+        bannedBy: row.banned_by,
+        bannedAt: row.banned_at,
+        expiresAt: row.expires_at
+    }));
+}
+
 module.exports = {
     db,
     createGuestAccount,
@@ -826,6 +980,7 @@ module.exports = {
     getAccountByUsername,
     registerGuestAccount,
     createRegisteredAccount,
+    createAccountWithRole,
     loginAccount,
     getAccountData,
     setAccountData,
@@ -842,6 +997,14 @@ module.exports = {
     getSpriteFavorites,
     addSpriteFavorite,
     removeSpriteFavorite,
+    isAccountBanned,
+    isIpBanned,
+    banAccount,
+    unbanAccount,
+    banIp,
+    unbanIp,
+    listBannedAccounts,
+    listBannedIps,
     now,
     GUEST_TTL_MS,
     SESSION_TTL_MS

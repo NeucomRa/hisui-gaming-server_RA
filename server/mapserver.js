@@ -22,6 +22,7 @@ class MapServer {
 	}
 
 	processPacket(client, data) {
+		if(client.isBanned) return;
 		const packets = this.parsePacketBatch(data);
 		if (!packets) return;
 
@@ -31,6 +32,7 @@ class MapServer {
 	}
 
 	processDataPacket(client, packet) {
+		if(client.isBanned) return;
 		if(packet.slot > config.rules.mdata.maxSlot)
 		{
 			LogHelper.warn(`Client ${client.connectionId} send data with slot id to lange, max allowed is ${config.rules.mdata.maxSlot} received is ${packet.slot}`);	
@@ -139,17 +141,22 @@ class MapServer {
 	}
 
 	connectClient(client) {
+		const joiningIsBanned = client.isBanned;
 		for(let c in this.clients) {
-			client.sendInMapPacket(this.clients[c]);
+			const other = this.clients[c];
+			if(other.isBanned) continue;
+			client.sendInMapPacket(other);
 		}
 		this.clients[client.connectionId] = client;
 		for(let c in this.clients) {
-			if(this.clients[c] != client) {
-			    this.clients[c].sendConnectPacket(client);
-			    this.clients[c].sendMDataPackets(client.mdata.getFull());
-			    client.sendMDataPackets(this.clients[c].mdata.getFull());
-			    client.sendMDataPackets(this.mdata.getFull());
+			const other = this.clients[c];
+			if(other == client) continue;
+			if(!joiningIsBanned) {
+				other.sendConnectPacket(client);
+				other.sendMDataPackets(client.mdata.getFull());
 			}
+			client.sendMDataPackets(other.mdata.getFull());
+			client.sendMDataPackets(this.mdata.getFull());
 		}
 		this.clientCount++;
 		this.npcSync?.clientJoined(client);
@@ -157,8 +164,10 @@ class MapServer {
 
 	disconnectClient(client) {
 		delete this.clients[client.connectionId];
-		for(let c in this.clients) {
-			this.clients[c].sendDisconnectPacket(client);
+		if(!client.isBanned) {
+			for(let c in this.clients) {
+				this.clients[c].sendDisconnectPacket(client);
+			}
 		}
 		this.clientCount--;
 		this.npcSync?.clientLeft(client);
